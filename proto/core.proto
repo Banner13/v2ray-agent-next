@@ -1,0 +1,17 @@
+syntax="proto3";
+package adapter;
+option go_package="agentnext/proto;node";
+// Wire-compatible subset of the Xray and sing-box management APIs.
+message Query { string pattern=1; bool reset=2; }
+message Counter { string name=1; int64 value=2; }
+message Counters { repeated Counter stat=1; }
+message Typed {string type=1; bytes value=2;}
+message Alter {string tag=1; Typed operation=2;}
+message Add {User user=1;}
+message Remove {string email=1;}
+message User {string email=2; Typed account=3;}
+message Account {string id=1;string flow=2;string encryption=3;}
+message Watch {int64 interval=1;}
+message Connection {string id=1; string user=10; int64 uplinkTotal=16;int64 downlinkTotal=17;}
+message Event {int32 type=1; string id=2; Connection connection=3;int64 uplinkDelta=4;int64 downlinkDelta=5;}
+message Events {repeated Event events=1;bool reset=2;}

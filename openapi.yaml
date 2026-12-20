@@ -1,0 +1,196 @@
+openapi: 3.0.3
+info:
+  title: Agent Next
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:9080
+security:
+  - token: []
+  - session: []
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+    session:
+      type: apiKey
+      name: session
+      in: cookie
+  schemas:
+    Request:
+      type: object
+      properties:
+        Base: {type: integer, format: int64}
+        ID: {type: integer, format: int64}
+        User: {type: string, format: uuid}
+        Core: {type: string, enum: [xray, sing-box]}
+        Password: {type: string, format: password}
+        File: {type: string, format: byte}
+        Spec:
+          type: object
+          properties:
+            Nodes: {type: array, items: {type: string}}
+            Instances: {type: array, items: {type: object}}
+            Certificates: {type: array, items: {type: object}}
+            Users: {type: array, items: {type: object}}
+paths:
+  /healthz:
+    get:
+      summary: 健康检查
+      security: []
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/status:
+    get:
+      summary: 运行状态
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/config:
+    get:
+      summary: 完整配置和 Revision（管理员）
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/history:
+    get:
+      summary: 版本历史
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/audit:
+    get:
+      summary: 操作审计
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/metrics:
+    get:
+      summary: Prometheus 指标
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/events:
+    get:
+      summary: 实时状态流
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/qr:
+    get:
+      summary: 本地二维码
+      parameters:
+        - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /s/{token}:
+    get:
+      summary: 用户订阅
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string}}
+        - {name: format, in: query, schema: {type: string, enum: [base64, raw, clash, sing-box]}}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/plan:
+    post:
+      summary: 预览 Base、Spec
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/apply:
+    post:
+      summary: 发布 Base、Spec
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/rollback:
+    post:
+      summary: 回滚 Base、ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/rotate:
+    post:
+      summary: 重置 Base、User
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/backup:
+    post:
+      summary: 加密备份 Password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/restore:
+    post:
+      summary: 恢复 Base、Password、File
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/install:
+    post:
+      summary: 安装 Base、Core
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/restart:
+    post:
+      summary: 重启本机实例 Base
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}
+  /api/renew:
+    post:
+      summary: 启动证书检查 Base
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '200': {description: OK}
+        default: {description: 请求失败，返回文本错误}

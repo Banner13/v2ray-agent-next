@@ -1,0 +1,9 @@
+/agent
+/dist/
+/state/
+/web/node_modules/
+/web/dist/
+*.key
+*.pem
+.env
+*.db*

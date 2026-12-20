@@ -1,0 +1,16 @@
+services:
+  controller:
+    build: .
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    tmpfs: [/tmp]
+    environment:
+      AGENT_ORIGIN: ${AGENT_ORIGIN:-}
+    command: ["serve", "--listen", "127.0.0.1:${AGENT_PORT:-9080}"]
+    volumes:
+      - data:/data
+volumes:
+  data: {}

@@ -1,0 +1,8 @@
+# Publish only subscriptions. Keep the administrative interface private.
+{$AGENT_DOMAIN} {
+    @subscription path /s/*
+    handle @subscription {
+        reverse_proxy 127.0.0.1:9080
+    }
+    respond 404
+}

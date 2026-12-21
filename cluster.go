@@ -165,7 +165,7 @@ func (c *Controller) Poll(ctx context.Context, r *pb.Report) (*pb.Assignment, er
 			}
 		}
 		for k, v := range status.Traffic {
-			if !allowed[k] || v < 0 {
+			if v < 0 || !allowed[k] && !allowed[c.billingID(k)] {
 				delete(status.Traffic, k)
 			}
 		}

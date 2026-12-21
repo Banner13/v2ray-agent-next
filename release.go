@@ -15,9 +15,10 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -146,7 +147,7 @@ func (r *Runtime) install(rel Release, a *artifact) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, e := exec.CommandContext(ctx, tmp, "version").Output()
+	out, e := coreCommand(ctx, tmp, filepath.Dir(tmp), "version").Output()
 	if e != nil || !bytes.Contains(out, []byte(" "+rel.Version+"\n")) && !bytes.Contains(out, []byte(" "+rel.Version+" ")) {
 		return errors.New("core version mismatch")
 	}
@@ -202,6 +203,38 @@ func (r *Runtime) install(rel Release, a *artifact) error {
 	}
 	return writeFile(path+".version", []byte(rel.Version))
 }
+
+type signedRelease struct {
+	Release
+	Expires time.Time
+}
+
+// Both supported projects use three numeric components for stable releases.
+// Skip unknown/external builds instead of guessing their ordering.
+func newerRelease(next, current string) bool {
+	parse := func(v string) []uint64 {
+		parts := strings.Split(v, ".")
+		if len(parts) != 3 {
+			return nil
+		}
+		numbers := make([]uint64, 3)
+		for i, part := range parts {
+			n, err := strconv.ParseUint(part, 10, 32)
+			if err != nil || strconv.FormatUint(n, 10) != part {
+				return nil
+			}
+			numbers[i] = n
+		}
+		return numbers
+	}
+	a, b := parse(next), parse(current)
+	return a != nil && b != nil && slices.Compare(a, b) > 0
+}
+
+func (r signedRelease) permitsUpgrade(current string) bool {
+	return time.Now().Before(r.Expires) && newerRelease(r.Version, current)
+}
+
 func (c *Controller) update(ctx context.Context) {
 	url := os.Getenv("AGENT_RELEASE_URL")
 	pub, _ := base64.StdEncoding.DecodeString(os.Getenv("AGENT_RELEASE_KEY"))
@@ -220,7 +253,7 @@ func (c *Controller) update(ctx context.Context) {
 		fail()
 		return
 	}
-	var list []Release
+	var list []signedRelease
 	if json.Unmarshal(b, &list) != nil {
 		fail()
 		return
@@ -230,13 +263,22 @@ func (c *Controller) update(ctx context.Context) {
 		if r.Arch != runtime.GOARCH || current == "" || current == r.Version {
 			continue
 		}
-		payload, err := download(ctx, r)
+		if !r.permitsUpgrade(current) {
+			fail()
+			continue
+		}
+		payload, err := download(ctx, r.Release)
 		if err != nil {
 			fail()
 			continue
 		}
 		c.Lock()
-		err = c.rt.install(r, payload)
+		if !r.permitsUpgrade(versions(c.db.dir)[r.Core]) {
+			c.Unlock()
+			fail()
+			continue
+		}
+		err = c.rt.install(r.Release, payload)
 		c.Unlock()
 		if err != nil {
 			fail()

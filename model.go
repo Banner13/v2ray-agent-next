@@ -273,10 +273,10 @@ func (s *Spec) normalize() error {
 			return fmt.Errorf("用户 %q 身份、凭据或额度无效", u.Name)
 		}
 		for _, v := range []string{u.Name, u.ID, u.Token, u.Password} {
-			if unique[v] {
+			if unique[credentialKey(v)] {
 				return fmt.Errorf("账号或凭据重复")
 			}
-			unique[v] = true
+			unique[credentialKey(v)] = true
 		}
 		for _, n := range u.Instances {
 			if u.Quota > 0 && slices.ContainsFunc(s.Instances, func(i Instance) bool { return i.Name == n && i.Protocol == "socks5" && i.Core == "xray" }) {
@@ -300,6 +300,9 @@ func (s Spec) jobs(node string, usage Usage) Assignment {
 			if u.active(usage) && slices.Contains(u.Instances, i.Name) {
 				u.Token = ""
 				u.Instances = nil
+				if i.protocol() == "vless" || i.protocol() == "vmess" {
+					u.Password = ""
+				}
 				w.Users = append(w.Users, u)
 			}
 		}

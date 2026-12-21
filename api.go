@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -52,6 +53,11 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op := r.PathValue("op")
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "不支持的请求方法", http.StatusMethodNotAllowed)
+		return
+	}
 	if r.Method == "GET" {
 		if op == "events" {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -60,7 +66,7 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 			defer tick.Stop()
 			for {
 				c.Lock()
-				data := encode(c.summary())
+				data := encode(c.summaryFor(role))
 				c.Unlock()
 				if _, e := fmt.Fprintf(w, "data: %s\n\n", data); e != nil {
 					return
@@ -72,17 +78,21 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 				case <-r.Context().Done():
 					return
 				case <-tick.C:
-					if c.auth.role(r) == "" {
+					if c.auth.role(r) != role {
 						return
 					}
 				}
 			}
 		}
+		if op == "keys" && role == "admin" {
+			respond(w, c.auth.keys())
+			return
+		}
 		c.Lock()
 		defer c.Unlock()
 		switch op {
 		case "status":
-			respond(w, c.summary())
+			respond(w, c.summaryFor(role))
 			return
 		case "metrics":
 			m := c.summary()
@@ -95,11 +105,17 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, "agent_instance_bytes_total{instance=%q} %d\n", i.Name, c.state.Usage["@"+i.Name])
 			}
 			return
-		case "history":
-			respond(w, c.db.history(false))
-			return
-		case "audit":
-			respond(w, c.db.history(true))
+		case "history", "audit":
+			rows := c.db.history(op == "audit")
+			if role != "admin" {
+				for i := range rows {
+					rows[i].Actor, _, _ = strings.Cut(rows[i].Actor, "@")
+					if op == "audit" {
+						rows[i].Action = auditCategory(rows[i].Action)
+					}
+				}
+			}
+			respond(w, rows)
 			return
 		}
 		if role != "admin" {
@@ -133,6 +149,7 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "只读权限", 403)
 		return
 	}
+	actor := role + "@" + c.auth.clientIP(r)
 	var in Request
 	if e := decode(r.Body, &in); e != nil {
 		http.Error(w, e.Error(), 400)
@@ -144,10 +161,11 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 		c.Unlock()
 		b, e := backup(x, in.Password)
 		if e != nil {
+			c.db.audit(actor, "backup failed")
 			http.Error(w, e.Error(), 400)
 			return
 		}
-		c.db.audit(role, "backup")
+		c.db.audit(actor, "backup")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Write(b)
 		return
@@ -162,6 +180,7 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 		binary, err = download(r.Context(), pinned(in.Core))
 	}
 	if err != nil {
+		c.db.audit(actor, op+" failed")
 		http.Error(w, err.Error(), 400)
 		return
 	}
@@ -175,11 +194,14 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 	case "plan":
 		in.Spec.inherit(c.state.Spec)
 		if err = in.Spec.normalize(); err == nil {
+			err = c.retired.check(in.Spec.Users)
+		}
+		if err == nil {
 			respond(w, M{"Changes": changes(c.state.Spec, in.Spec), "Spec": in.Spec, "Revision": c.rev})
 			return
 		}
 	case "apply":
-		err = c.commit(in.Spec, in.Base, role, op)
+		err = c.commit(in.Spec, in.Base, actor, op)
 	case "rollback":
 		var spec Spec
 		if in.ID < 1 {
@@ -188,44 +210,63 @@ func (c *Controller) api(w http.ResponseWriter, r *http.Request) {
 		}
 		spec, _, err = c.db.load(in.ID)
 		if err == nil {
-			err = c.commit(spec, in.Base, role, fmt.Sprintf("rollback #%d", in.ID))
+			c.recoverUsers(&spec, nil)
+			err = c.commit(spec, in.Base, actor, fmt.Sprintf("rollback #%d", in.ID))
 		}
 	case "restore":
 		prev := c.state
+		if c.rev > 0 {
+			c.recoverUsers(&restored.Spec, restored.Usage)
+		}
 		c.state.Usage = restored.Usage
 		c.state.Offsets = restored.Offsets
 		c.state.Offsets["local/"+c.boot] = c.rt.stats()
-		err = c.commit(restored.Spec, in.Base, role, op)
+		err = c.commit(restored.Spec, in.Base, actor, op)
 		if err != nil {
 			c.state = prev
 		}
-	case "rotate":
+	case "rotate", "reset":
 		spec := clone(c.state.Spec)
-		j := slices.IndexFunc(spec.Users, func(u User) bool { return u.ID == in.User })
+		j := slices.IndexFunc(spec.Users, func(u User) bool { return u.ID == in.User || u.Name == in.User })
 		if j < 0 {
 			err = errors.New("用户不存在")
 			break
 		}
-		spec.Users[j].Token = token(32)
-		err = c.commit(spec, in.Base, role, op)
+		previous := c.state.Usage
+		if op == "reset" {
+			oldID := spec.Users[j].ID
+			spec.Users[j].reset()
+			c.state.Usage = clone(previous)
+			c.state.Usage[spec.Users[j].ID] = previous[oldID]
+			delete(c.state.Usage, oldID)
+		} else {
+			spec.Users[j].Token = token(32)
+		}
+		if err = c.commit(spec, in.Base, actor, op); err != nil {
+			c.state.Usage = previous
+		}
 	case "install":
 		err = c.rt.install(pinned(in.Core), binary)
 		if err == nil {
-			c.db.audit(role, "install "+in.Core)
+			c.db.audit(actor, "install "+in.Core)
 		}
 	case "restart":
 		old := c.rt.current()
 		if err = c.rt.apply(nil); err == nil {
 			err = c.rt.apply(old)
 		}
-		c.db.audit(role, "restart")
+		if err == nil {
+			c.db.audit(actor, "restart")
+		}
 	case "renew":
+		c.db.audit(actor, "renew requested")
 		go c.renew(context.WithoutCancel(r.Context()))
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	if err != nil {
+		c.db.audit(actor, op+" failed")
 		http.Error(w, err.Error(), 422)
 		return
 	}
@@ -236,7 +277,7 @@ func (c *Controller) handler() http.Handler {
 	root, _ := fs.Sub(ui, "web/dist")
 	mux.Handle("GET /", http.FileServerFS(root))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, M{"version": version}) })
-	mux.HandleFunc("POST /auth/{op}", func(w http.ResponseWriter, r *http.Request) { c.auth.handle(w, r, c.auth.role(r)) })
+	mux.HandleFunc("POST /auth/{op}", c.auth.handle)
 	mux.HandleFunc("GET /s/{token}", c.subscribe)
 	mux.HandleFunc("GET /api/{op}", c.api)
 	mux.HandleFunc("POST /api/{op}", c.api)
@@ -263,11 +304,16 @@ func (c *Controller) handler() http.Handler {
 					expected = "https://" + r.Host
 				}
 			}
-			if origin != "" && origin != expected || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if origin != "" && origin != expected || err != nil || media != "application/json" {
 				http.Error(w, "请求来源或类型无效", 403)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
+			limit := int64(12 << 20)
+			if strings.HasPrefix(r.URL.Path, "/auth/") {
+				limit = 64 << 10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		mux.ServeHTTP(w, r)
 	})

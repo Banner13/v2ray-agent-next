@@ -26,7 +26,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const version = "1.0.0"
+const version = "1.0.1"
 
 var dir, address, cluster, endpoint string
 
@@ -51,17 +51,18 @@ func main() {
 	}
 	serve := add("serve", "启动控制器与 Web 界面", 0, func(_ []string) error {
 		return withStore(func(s *Store) error {
-			if os.Getenv("AGENT_ADMIN_TOKEN") == "" {
+			if os.Getenv("AGENT_ADMIN_TOKEN") == "" && os.Getenv("AGENT_ADMIN_TOKEN_FILE") == "" {
 				path := filepath.Join(dir, "admin.token")
-				b, e := os.ReadFile(path)
+				_, e := os.Lstat(path)
 				if os.IsNotExist(e) {
-					b = []byte(token(32))
-					e = writeFile(path, b)
+					e = createOnly(path, []byte(token(32)))
 				}
 				if e != nil {
 					return e
 				}
-				os.Setenv("AGENT_ADMIN_TOKEN", string(b))
+				if e = os.Setenv("AGENT_ADMIN_TOKEN_FILE", path); e != nil {
+					return e
+				}
 			}
 			if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
 				exporter, e := otlptracehttp.New(ctx)
@@ -106,7 +107,7 @@ func main() {
 	})
 	add("migrate DIRECTORY FILE", "只读导入旧目录为待审核配置", 2, func(a []string) error { return migrate(a[0], a[1]) })
 	add("tui", "终端监控", 0, func(_ []string) error { _, e := tea.NewProgram(panel{}).Run(); return e })
-	for name, desc := range map[string]string{"status": "运行状态", "history": "版本历史", "config": "导出完整配置（含密钥）", "audit": "审计事件", "plan FILE": "预览 JSON/YAML 变更", "apply FILE": "发布配置", "rollback ID": "恢复历史版本", "backup FILE": "加密备份", "restore FILE": "恢复备份", "restart": "重启本机实例", "rotate USER_ID": "重置用户订阅", "renew": "触发证书维护"} {
+	for name, desc := range map[string]string{"status": "运行状态", "history": "版本历史", "config": "导出完整配置（含密钥）", "audit": "审计事件", "plan FILE": "预览 JSON/YAML 变更", "apply FILE": "发布配置", "rollback ID": "恢复历史版本", "backup FILE": "加密备份", "restore FILE": "恢复备份", "restart": "重启本机实例", "rotate USER": "重置用户订阅", "reset USER": "重置用户 UUID、密码与订阅令牌", "renew": "触发证书维护"} {
 		add(name, desc, len(strings.Fields(name))-1, func(a []string) error { return cli(strings.Fields(name)[0], a) })
 	}
 	if root.ExecuteContext(ctx) != nil {
@@ -153,13 +154,16 @@ func call(op string, x any) ([]byte, error) {
 	if req.URL.Scheme != "https" && req.URL.Hostname() != "127.0.0.1" && req.URL.Hostname() != "localhost" {
 		return nil, errors.New("远程 API 需使用 HTTPS")
 	}
-	t := os.Getenv("AGENT_ADMIN_TOKEN")
+	admin, e := loadToken("admin")
+	if e != nil {
+		return nil, e
+	}
+	if admin.value == "" && admin.path == "" {
+		admin.path = filepath.Join(dir, "admin.token")
+	}
+	t := admin.read()
 	if t == "" {
-		b, e := os.ReadFile(filepath.Join(dir, "admin.token"))
-		if e != nil {
-			return nil, e
-		}
-		t = strings.TrimSpace(string(b))
+		return nil, errors.New("管理员令牌缺失、过短或文件权限不安全")
 	}
 	req.Header.Set("Authorization", "Bearer "+t)
 	req.Header.Set("Content-Type", "application/json")
@@ -218,7 +222,7 @@ func cli(op string, args []string) error {
 			if e != nil {
 				return e
 			}
-		case "rotate":
+		case "rotate", "reset":
 			q.User = args[0]
 		case "restore", "backup":
 			q.Password = os.Getenv("AGENT_BACKUP_PASSWORD")

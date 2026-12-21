@@ -32,6 +32,7 @@ type Controller struct {
 	db      *Store
 	rt      *Runtime
 	state   Snapshot
+	retired revocations
 	rev     int64
 	boot    string
 	nodes   map[string]Report
@@ -50,6 +51,9 @@ func newController(s *Store) (*Controller, error) {
 	}
 	c := &Controller{db: s, rev: id, rt: newRuntime(s.dir), nodes: map[string]Report{}, boot: token(12), auth: a}
 	c.state = Snapshot{Spec: spec, Usage: Usage{}, Offsets: map[string]Usage{}}
+	if e = s.get("revocations", &c.retired); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return nil, e
+	}
 	var met Snapshot
 	if e = s.get("meters", &met); e == nil {
 		c.state.Usage = met.Usage
@@ -71,20 +75,24 @@ func (c *Controller) commit(spec Spec, base int64, actor, action string) error {
 	if e := spec.normalize(); e != nil {
 		return e
 	}
+	if e := c.retired.check(spec.Users); e != nil {
+		return e
+	}
 	diff := changes(c.state.Spec, spec)
 	if len(diff) == 0 && action == "apply" {
 		return nil
 	}
 	old := c.rt.current()
 	if e := c.rt.apply(spec.jobs("local", c.state.Usage)); e != nil {
-		c.db.audit(actor, "apply failed")
 		return e
 	}
 	next := c.state
 	next.Spec = spec
-	if e := c.db.save(c.rev+1, actor, action+" "+strings.Join(diff, " / "), next); e != nil {
+	retired := c.retired.advance(c.state.Spec.Users, spec.Users, action == "reset")
+	if e := c.db.save(c.rev+1, actor, action+" "+strings.Join(diff, " / "), next, retired); e != nil {
 		return errors.Join(e, c.rt.apply(old))
 	}
+	c.retired = retired
 	c.rev++
 	c.state.Spec = spec
 	c.lastErr = ""
@@ -96,7 +104,9 @@ func (c *Controller) meter(node string, r Report) {
 	prev := c.state.Offsets[key]
 	for id, v := range r.Traffic {
 		if v > prev[id] && v >= 0 {
-			c.state.Usage[id] += v - prev[id]
+			if account := c.billingID(id); account != "" {
+				c.state.Usage[account] += v - prev[id]
+			}
 		}
 	}
 	for k := range c.state.Offsets {
@@ -163,6 +173,33 @@ func (c *Controller) alerts() []string {
 	}
 	return a
 }
+
+// Construct a separate monitoring response. Never forward user counters,
+// worker-supplied strings, raw errors or credentials to viewers.
+func (c *Controller) summaryFor(role string) M {
+	if role == "admin" {
+		return c.summary()
+	}
+	type nodeStats struct {
+		Resources
+		Seen    int64
+		Running int
+	}
+	now := time.Now().Unix()
+	nodes := map[string]nodeStats{"local": {resources(), now, len(c.rt.current())}}
+	for _, name := range c.state.Spec.Nodes {
+		if name != "local" {
+			r := c.nodes[name]
+			nodes[name] = nodeStats{r.Resources, r.Seen, len(r.Running)}
+		}
+	}
+	usage := Usage{}
+	for _, i := range c.state.Spec.Instances {
+		usage["@"+i.Name] = c.state.Usage["@"+i.Name]
+	}
+	return M{"Revision": c.rev, "Nodes": nodes, "Usage": usage, "AlertCount": len(c.alerts()), "Time": now, "Users": len(c.state.Spec.Users), "Instances": len(c.state.Spec.Instances)}
+}
+
 func (c *Controller) summary() M {
 	nodes := clone(c.nodes)
 	for name := range nodes {

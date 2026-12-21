@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
   Server,
@@ -154,6 +154,31 @@ const protocols = computed(() =>
       ],
 );
 let stream: EventSource | undefined;
+const keys = ref<string[]>([]);
+watch(modal, (value) => {
+  if (!value) {
+    draft.value = {};
+    raw.value = dns.value = "";
+  }
+});
+function clearSession() {
+  stream?.close();
+  stream = undefined;
+  signed.value = connected.value = showNav.value = false;
+  modal.value = secret.value = password.value = newPassword.value = "";
+  otp.value = passphrase.value = raw.value = dns.value = notice.value = "";
+  draft.value = {};
+  doc.value = {
+    Spec: { Nodes: [], Instances: [], Users: [], Certificates: [] },
+  };
+  state.value = { Nodes: {}, Usage: {}, Alerts: [], Versions: {} };
+  history.value = [];
+  audit.value = [];
+  keys.value = [];
+  samples.value = [];
+  last.value = undefined;
+  page.value = 0;
+}
 function ok(msg: string) {
   notice.value = msg;
   setTimeout(() => (notice.value = ""), 3500);
@@ -170,10 +195,7 @@ async function request(path: string, body?: any, blob = false) {
         },
   );
   if (!r.ok) {
-    if (r.status === 401) {
-      signed.value = false;
-      stream?.close();
-    }
+    if (r.status === 401 && path.startsWith("/api/")) clearSession();
     throw new Error(await r.text());
   }
   return blob ? r.blob() : r.json();
@@ -200,19 +222,22 @@ function sample(s: Row) {
   last.value = n;
 }
 async function load() {
-  const [d, s, h, a] = await Promise.all(
-    ["config", "status", "history", "audit"].map((p) => request("/api/" + p)),
+  const [d, s, h, a, k] = await Promise.all(
+    ["config", "status", "history", "audit", "keys"].map((p) =>
+      request("/api/" + p),
+    ),
   );
   doc.value = d;
   state.value = s;
   history.value = h;
   audit.value = a;
+  keys.value = k;
 }
 async function enter() {
   await load();
   signed.value = true;
   password.value = "";
-  otp.value = "";
+  otp.value = newPassword.value = secret.value = "";
   error.value = "";
   modal.value = "";
   stream?.close();
@@ -226,29 +251,39 @@ async function enter() {
     request("/api/status").catch(() => {});
   };
 }
-async function auth(op: string) {
-  const res = await request("/auth/" + op, {
-    Password: password.value,
-    Code: otp.value,
-    NewPassword: newPassword.value,
-  });
+function verification() {
+  return { Password: password.value, Code: otp.value };
+}
+async function auth(op: string, key?: string) {
   if (op === "logout") {
-    signed.value = false;
-    stream?.close();
-    secret.value = "";
+    try {
+      await request("/auth/logout", {});
+    } finally {
+      clearSession();
+    }
     return;
   }
+  const res = await request("/auth/" + op, {
+    ...verification(),
+    NewPassword: op === "password" ? newPassword.value : undefined,
+    Key: key,
+  });
   if (op === "totp") {
     secret.value = res.Secret;
     return;
   }
-  secret.value = "";
-  newPassword.value = "";
   await enter();
+  if (op === "sessions") ok("其他浏览器会话已结束");
+  if (op === "key-remove") ok("通行密钥已撤销");
+}
+function removeKey(key: string) {
+  if (confirm("确认撤销这枚通行密钥并结束其他会话？"))
+    run(() => auth("key-remove", key));
 }
 async function passkey(reg = false) {
   const p = "/auth/key-" + (reg ? "register" : "login");
-  const { publicKey } = await request(p + "-begin", {});
+  const { publicKey } = await request(p + "-begin", reg ? verification() : {});
+  password.value = otp.value = "";
   const response = reg
     ? await startRegistration({ optionsJSON: publicKey })
     : await startAuthentication({ optionsJSON: publicKey });
@@ -352,15 +387,25 @@ async function saveBackup() {
 function restore(e: Event) {
   const el = e.target as HTMLInputElement;
   const f = el.files?.[0];
-  if (!f || !confirm("确认使用备份替换配置和流量记录？")) return;
+  if (
+    !f ||
+    !confirm(
+      "确认替换配置和流量记录？已有配置时保留当前用户凭据，无法匹配的用户将重置凭据并停用。空库恢复会启用备份中的原凭据。",
+    )
+  )
+    return;
   const reader = new FileReader();
   reader.onload = () =>
-    run(() =>
-      op("restore", {
-        File: String(reader.result).split(",")[1],
-        Password: passphrase.value,
-      }),
-    );
+    run(async () => {
+      try {
+        await op("restore", {
+          File: String(reader.result).split(",")[1],
+          Password: passphrase.value,
+        });
+      } finally {
+        passphrase.value = "";
+      }
+    });
   reader.readAsDataURL(f);
   el.value = "";
 }
@@ -490,8 +535,7 @@ const expires = computed({
           <div class="numbers">
             <section v-for="m in metrics">
               <div class="flex items-center justify-between">
-                <span>{{ m[0] }}</span
-                ><component :is="m[3]" />
+                <span>{{ m[0] }}</span><component :is="m[3]" />
               </div>
               <strong>{{ m[1] }}</strong><span v-if="m[2] !== null">
                 / {{ m[2] }}</span
@@ -550,8 +594,9 @@ const expires = computed({
               <div class="line" v-for="k in ['xray', 'sing-box']">
                 <span class="chip"><Box /></span>
                 <div>
-                  <b>{{ k === "xray" ? "Xray-core" : k }}</b
-                  ><small>{{ state.Versions[k] || "未安装" }}</small>
+                  <b>{{ k === "xray" ? "Xray-core" : k }}</b><small>{{
+                    state.Versions[k] || "未安装"
+                  }}</small>
                 </div>
                 <span v-if="state.Versions[k]" class="badge ml-auto"
                   >已安装</span
@@ -591,7 +636,9 @@ const expires = computed({
                   <th>节点名称</th>
                   <th>连接</th>
                   <th>运行实例</th>
-                  <th>CPU</th><th>内存</th><th>最近上报</th>
+                  <th>CPU</th>
+                  <th>内存</th>
+                  <th>最近上报</th>
                   <th></th>
                 </tr>
               </thead>
@@ -610,7 +657,19 @@ const expires = computed({
                   <td>
                     {{ Object.keys(state.Nodes[n]?.Running || {}).length }}
                   </td>
-                  <td>{{online(state.Nodes[n])?state.Nodes[n].CPU+"%":"—"}}</td><td>{{online(state.Nodes[n])?bytes(state.Nodes[n].Memory):"—"}}</td><td>{{ when(state.Nodes[n]?.Seen) }}</td>
+                  <td>
+                    {{
+                      online(state.Nodes[n]) ? state.Nodes[n].CPU + "%" : "—"
+                    }}
+                  </td>
+                  <td>
+                    {{
+                      online(state.Nodes[n])
+                        ? bytes(state.Nodes[n].Memory)
+                        : "—"
+                    }}
+                  </td>
+                  <td>{{ when(state.Nodes[n]?.Seen) }}</td>
                   <td>
                     <button
                       v-if="n !== 'local'"
@@ -641,8 +700,7 @@ const expires = computed({
           <div v-for="(i, j) in spec.Instances" class="line">
             <span class="chip"><Radio /></span>
             <div>
-              <b>{{ i.Name }}</b
-              ><small
+              <b>{{ i.Name }}</b><small
                 >{{ i.Node }} · {{ i.Core }} / {{ i.Protocol }} ·
                 {{ i.Listen }}:{{ i.Port }}</small
               >
@@ -665,8 +723,7 @@ const expires = computed({
           <div class="line" v-for="(u, j) in spec.Users">
             <div class="avatar">{{ u.Name[0].toUpperCase() }}</div>
             <div>
-              <b>{{ u.Name }}</b
-              ><small
+              <b>{{ u.Name }}</b><small
                 >{{ u.Instances?.join(" · ") || "未分配" }} ·
                 {{ u.Expires ? when(u.Expires) : "长期有效" }}</small
               >
@@ -694,8 +751,8 @@ const expires = computed({
             <ShieldCheck />尚未添加证书
           </div>
           <div v-for="(c, j) in spec.Certificates" class="line">
-            <b>{{ c.Name }}</b
-            >{{ c.Domain }}<small>{{ c.Automatic ? "ACME" : "手动导入" }}</small
+            <b>{{ c.Name }}</b>{{ c.Domain
+            }}<small>{{ c.Automatic ? "ACME" : "手动导入" }}</small
             ><button class="ml-auto" @click="edit('Certificates', Number(j))">
               编辑
             </button>
@@ -713,7 +770,13 @@ const expires = computed({
               <button
                 class="ml-auto"
                 v-if="!j && v.ID !== doc.Revision"
-                @click="confirmOp('确认恢复此版本？', 'rollback', { ID: v.ID })"
+                @click="
+                  confirmOp(
+                    '确认回滚配置？将保留现有用户凭据及停用状态，无法匹配的用户将重置凭据并停用。',
+                    'rollback',
+                    { ID: v.ID },
+                  )
+                "
               >
                 回滚
               </button>
@@ -723,26 +786,45 @@ const expires = computed({
         <div v-if="page === 8" class="pair">
           <section>
             <h2>账户安全</h2>
+            <p>
+              操作前请填写当前密码。已启用 TOTP 时还需填写未使用的动态验证码。
+            </p>
             <label>当前密码<input type="password" v-model="password" /></label>
-            <label>新密码<input type="password" v-model="newPassword" /></label>
+            <label
+              >动态验证码<input v-model="otp" autocomplete="one-time-code"
+            /></label>
+            <label
+              >新密码<input
+                type="password"
+                autocomplete="new-password"
+                v-model="newPassword"
+            /></label>
             <div class="actions">
               <button @click="run(() => auth('password'))">更新密码</button
               ><button @click="run(() => passkey(true))">绑定通行密钥</button>
             </div>
             <p v-if="secret">验证器密钥 {{ secret }}</p>
-            <label>动态验证码<input v-model="otp" /></label>
+            <div v-for="key in keys" :key="key" class="line">
+              <span>通行密钥 · {{ key.slice(0, 12) }}…</span>
+              <button class="danger ml-auto" @click="removeKey(key)">
+                撤销密钥
+              </button>
+            </div>
             <div class="actions">
               <button @click="run(() => auth(secret ? 'confirm' : 'totp'))">
-                {{ secret ? "确认绑定" : "设置 TOTP" }}</button
-              ><button @click="run(() => auth('disable'))">关闭 TOTP</button>
+                {{ secret ? "确认绑定" : "设置 TOTP" }}</button><button
+                @click="run(() => auth('disable'))"
+              >
+                关闭 TOTP
+              </button>
+              <button @click="run(() => auth('sessions'))">结束其他会话</button>
             </div>
           </section>
           <div class="stack">
             <section>
               <h2>核心管理</h2>
               <div class="line" v-for="k in ['xray', 'sing-box']">
-                <b>{{ k }}</b
-                >{{ state.Versions[k] || "未安装"
+                <b>{{ k }}</b>{{ state.Versions[k] || "未安装"
                 }}<button
                   class="ml-auto"
                   :disabled="busy"
@@ -997,8 +1079,7 @@ const expires = computed({
               v-for="format in ['base64', 'clash', 'sing-box', 'raw']"
               class="line"
             >
-              <b>{{ format }}</b
-              ><button
+              <b>{{ format }}</b><button
                 class="ml-auto"
                 @click="copy(sub(draft) + '?format=' + format)"
               >
@@ -1008,12 +1089,28 @@ const expires = computed({
             <button
               class="danger mt-5"
               @click="
-                confirmOp('原订阅链接将立即失效，继续？', 'rotate', {
-                  User: draft.ID,
-                })
+                confirmOp(
+                  '原订阅链接将失效，已下发的访问凭据仍然有效。继续？',
+                  'rotate',
+                  {
+                    User: draft.ID,
+                  },
+                )
               "
             >
               重置订阅令牌
+            </button>
+            <button
+              class="danger mt-5"
+              @click="
+                confirmOp(
+                  '将更换 UUID、密码和订阅令牌并保留已用流量。客户端必须重新订阅，远端节点同步后生效。确认重置？',
+                  'reset',
+                  { User: draft.ID },
+                )
+              "
+            >
+              重置全部访问凭据
             </button></template
           >
           <p class="err" v-if="error">{{ error }}</p>

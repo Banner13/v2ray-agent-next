@@ -71,13 +71,16 @@ func (p *Process) stop() {
 }
 func (r *Runtime) file(n string) string      { return filepath.Join(r.dir, "instances", n, "config.json") }
 func (r *Runtime) binary(name string) string { return filepath.Join(r.dir, "cores", name) }
-func (r *Runtime) command(p *Process, path string, test bool, ctx context.Context) *exec.Cmd {
-	name := p.work.Instance.Core
-	c := exec.CommandContext(ctx, r.binary(name), adapters[name].Args(test, path)...)
-	c.Dir = filepath.Dir(path)
+func coreCommand(ctx context.Context, binary, dir string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, binary, args...)
+	c.Dir = dir
 	c.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + c.Dir}
 	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	return c
+}
+func (r *Runtime) command(p *Process, path string, test bool, ctx context.Context) *exec.Cmd {
+	name := p.work.Instance.Core
+	return coreCommand(ctx, r.binary(name), filepath.Dir(path), adapters[name].Args(test, path)...)
 }
 func (r *Runtime) stage(w Work) (*Process, error) {
 	i := w.Instance

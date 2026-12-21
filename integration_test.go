@@ -103,6 +103,9 @@ func testCtl(t *testing.T, pg bool) *Controller {
 	if !pg {
 		t.Setenv("AGENT_DATABASE_URL", "")
 	}
+	for _, name := range []string{"AGENT_ADMIN_TOKEN_FILE", "AGENT_VIEWER_TOKEN_FILE", "AGENT_ADMIN_TOKEN_EXPIRES", "AGENT_VIEWER_TOKEN_EXPIRES", "AGENT_TRUSTED_PROXY", "AGENT_ORIGIN"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("AGENT_ADMIN_TOKEN", strings.Repeat("a", 32))
 	t.Setenv("AGENT_VIEWER_TOKEN", strings.Repeat("v", 32))
 	t.Setenv("AGENT_PASSWORD", "local-test-only-012345")
@@ -159,7 +162,7 @@ func TestCluster(t *testing.T) {
 		t.Fatal(e)
 	}
 	var jobs Assignment
-	if json.Unmarshal(a.Desired, &jobs) != nil || len(jobs) != 1 || jobs["test"].Users[0].Token != "" {
+	if json.Unmarshal(a.Desired, &jobs) != nil || len(jobs) != 1 || jobs["test"].Users[0].Token != "" || jobs["test"].Users[0].Password != "" {
 		t.Fatal("wrong assignment")
 	}
 	r.Applied = a.Revision
@@ -218,7 +221,9 @@ func webFlow(t *testing.T, pg bool) {
 	invoke("/api/rotate", Request{Base: 1, User: u.ID}, "a", 200)
 	invoke(link, nil, "", 404)
 	invoke("/api/rollback", Request{Base: 2, ID: 1}, "a", 200)
-	invoke(link, nil, "", 200)
+	invoke(link, nil, "", 404)
+	s.Users[0].Token = c.state.Spec.Users[0].Token
+	invoke("/s/"+s.Users[0].Token, nil, "", 200)
 	got, id, e := c.db.load(0)
 	if e != nil || id != 3 || digest(got) != digest(s) {
 		t.Fatal("load", e, id)

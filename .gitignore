@@ -7,3 +7,6 @@
 *.pem
 .env
 *.db*
+admin.token
+initial-password
+*.age

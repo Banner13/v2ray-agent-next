@@ -54,7 +54,13 @@ try {
   await page.waitForFunction(
     () => document.querySelector("img")?.naturalWidth > 0,
   );
-  await page.keyboard.press("Escape");
+  const before = (await api("config")).Spec.Users[0];
+  page.once("dialog", (d) => d.accept());
+  await btn("重置全部访问凭据");
+  await page.locator("[role=dialog]").waitFor({ state: "hidden" });
+  const after = (await api("config")).Spec.Users[0];
+  for (const field of ["ID", "Token", "Password"])
+    assert.ok(after[field] && after[field] !== before[field], "reset " + field);
   assert.match(
     (await api("status")).Nodes.local.Running["test-app"],
     /^running:/,
@@ -70,10 +76,18 @@ try {
     "系统设置",
   ])
     await btn(name);
+  await page.getByLabel("当前密码").fill(password);
   await btn("绑定通行密钥");
   await page.getByText("通行密钥验证完成").waitFor();
+  assert.equal((await api("keys")).length, 1);
   await btn("退出");
   await btn("使用通行密钥");
+  await btn("系统设置");
+  await page.getByLabel("当前密码").fill(password);
+  page.once("dialog", (d) => d.accept());
+  await btn("撤销密钥");
+  await page.getByText("通行密钥已撤销").waitFor();
+  assert.equal((await api("keys")).length, 0);
   await btn("概览");
   await page.locator(".toast").waitFor({ state: "hidden" });
   await page.evaluate(() => document.fonts.ready);

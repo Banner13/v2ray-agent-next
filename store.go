@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"filippo.io/age"
@@ -144,7 +146,7 @@ func (s *Store) load(id int64) (Spec, int64, error) {
 	e = s.unlock(fmt.Sprint(id), b, &spec)
 	return spec, id, e
 }
-func (s *Store) save(id int64, actor, action string, x Snapshot) error {
+func (s *Store) save(id int64, actor, action string, x Snapshot, retired revocations) error {
 	tx, err := s.Begin()
 	if err != nil {
 		return err
@@ -158,10 +160,16 @@ func (s *Store) save(id int64, actor, action string, x Snapshot) error {
 	if err != nil {
 		return err
 	}
+	_, err = tx.Exec("INSERT INTO records(name,payload) VALUES($1,$2) ON CONFLICT(name) DO UPDATE SET payload=excluded.payload", "revocations", s.lock("revocations", retired))
+	if err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 func (s *Store) audit(actor, action string) {
-	_, _ = s.Exec("INSERT INTO events VALUES($1,$2,$3)", time.Now().Unix(), actor, action)
+	if _, err := s.Exec("INSERT INTO events VALUES($1,$2,$3)", time.Now().Unix(), actor, action); err != nil {
+		log.Print("审计记录写入失败，请检查数据库")
+	}
 }
 func (s *Store) history(events bool) []Revision {
 	q := "SELECT id,created,actor,action FROM revisions ORDER BY id DESC LIMIT 100"
@@ -225,4 +233,17 @@ func restore(b []byte, password string) (Snapshot, error) {
 		return x, errors.New("无效备份")
 	}
 	return x, x.Spec.normalize()
+}
+
+// Only fixed event categories are safe to expose to monitoring clients.
+func auditCategory(action string) string {
+	op, _, _ := strings.Cut(action, " ")
+	switch op {
+	case "login", "logout", "password", "authentication", "passkey", "confirm", "disable",
+		"apply", "rotate", "reset", "restore", "rollback", "backup", "ACME", "install",
+		"renew", "restart", "updated", "signed", "sessions":
+		return op
+	default:
+		return "system event"
+	}
 }

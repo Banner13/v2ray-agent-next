@@ -1,0 +1,33 @@
+name: checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-test-only
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: make integration
+        env:
+          TEST_PG: postgres://postgres:ci-test-only@127.0.0.1/postgres?sslmode=disable
+      - run: go vet ./...
+      - run: make release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-linux
+          path: |
+            dist/agent-linux-*
+            dist/SHA256SUMS

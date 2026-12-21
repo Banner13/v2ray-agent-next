@@ -1,0 +1,26 @@
+version: 2
+project_name: agent-next
+before:
+  hooks:
+    - npm --prefix web ci --no-audit
+    - npm --prefix web run build
+builds:
+  - main: .
+    binary: agent
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+archives:
+  - formats: [tar.gz]
+    files:
+      - README.md
+      - web/OFL-NotoSansSC.txt
+      - examples/*
+      - deploy/*
+      - openapi.yaml
+checksum:
+  name_template: SHA256SUMS
+release:
+  disable: true

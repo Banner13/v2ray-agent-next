@@ -1,0 +1,19 @@
+Nodes: [local]
+Instances:
+  - Name: lab
+    Node: local
+    Core: xray
+    Protocol: vless
+    Listen: 127.0.0.1
+    Host: 127.0.0.1
+    Port: 18088
+    Enabled: true
+    Rules:
+      - Domain: example.invalid
+        Action: block
+Users:
+  - Name: demo
+    Enabled: true
+    Instances: [lab]
+    Quota: 1073741824
+Certificates: []

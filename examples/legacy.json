@@ -1,0 +1,7 @@
+{
+  "inbounds": [{
+    "protocol": "vless", "port": 18088, "tag": "legacy",
+    "settings": {"clients": [{"email":"legacy-user", "id":"c1ad41e8-6ce3-4aae-8e93-ef7a4c41354c"}]},
+    "streamSettings": {"network":"tcp"}
+  }]
+}

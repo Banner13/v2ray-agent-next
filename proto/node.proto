@@ -1,0 +1,13 @@
+syntax = "proto3";
+package node;
+option go_package="agentnext/proto;node";
+service Control { rpc Poll(Report) returns (Assignment); }
+message Report {
+ string name=1;
+ string applied=2;
+ bytes status=3;
+}
+message Assignment {
+ string revision=1;
+ bytes desired=2;
+}

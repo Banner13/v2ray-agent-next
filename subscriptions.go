@@ -120,6 +120,12 @@ func profiles(i Instance, u User, sni string) (M, M) {
 	return sb, mh
 }
 func (s Spec) subscription(u User, format string) ([]byte, string) {
+	return s.subscriptionWithOptions(u, format, subscriptionOptions{})
+}
+func (s Spec) subscriptionWithOptions(u User, format string, options subscriptionOptions) ([]byte, string) {
+	if format == "shadowrocket" && options.Routing == "" {
+		options.Routing = "cn"
+	}
 	list := []string{}
 	sing := []M{}
 	clash := []M{}
@@ -147,12 +153,23 @@ func (s Spec) subscription(u User, format string) ([]byte, string) {
 	switch format {
 	case "sing-box":
 		if len(sing) > 0 {
+			if options.Routing != "" {
+				return encode(singBoxClient(sing, options)), "application/json"
+			}
 			return encode(M{"outbounds": sing}), "application/json"
 		}
 	case "clash":
 		if len(names) > 0 {
-			b, _ := yaml.Marshal(M{"proxies": clash, "proxy-groups": []M{{"name": "Agent", "type": "select", "proxies": names}}, "rules": []string{"MATCH,Agent"}})
+			cfg := M{"proxies": clash, "proxy-groups": []M{{"name": "Agent", "type": "select", "proxies": names}}, "rules": []string{"MATCH,Agent"}}
+			if options.Routing != "" {
+				cfg = clashClient(clash, options)
+			}
+			b, _ := yaml.Marshal(cfg)
 			return b, "text/yaml"
+		}
+	case "shadowrocket":
+		if len(list) > 0 {
+			return shadowrocketClient(options), "text/plain; charset=utf-8"
 		}
 	case "raw":
 		if len(list) > 0 {
@@ -170,17 +187,25 @@ func (c *Controller) subscribe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limited", 429)
 		return
 	}
+	format, options, err := subscriptionQuery(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	c.Lock()
 	defer c.Unlock()
 	for _, u := range c.state.Spec.Users {
 		if u.Token != r.PathValue("token") || !u.active(c.state.Usage) {
 			continue
 		}
-		b, kind := c.state.Spec.subscription(u, r.URL.Query().Get("format"))
+		b, kind := c.state.Spec.subscriptionWithOptions(u, format, options)
 		if len(b) == 0 {
 			break
 		}
 		w.Header().Set("Content-Type", kind)
+		if format == "shadowrocket" {
+			w.Header().Set("Content-Disposition", `attachment; filename="agent-next.conf"`)
+		}
 		w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d; expire=%d", c.state.Usage[u.ID], u.Quota, u.Expires))
 		tag := `"` + digest(b) + `"`
 		w.Header().Set("ETag", tag)

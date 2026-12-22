@@ -94,6 +94,15 @@ const samples = ref<number[]>([]),
   connectedNodes = computed(
     () => Object.values<Row>(state.value.Nodes).filter((n) => online(n)).length,
   );
+const subscriptionRouting = ref("cn"),
+  subscriptionAds = ref(false);
+const subscriptionFormats = [
+  { format: "sing-box", label: "sing-box 1.14+ · 完整配置", routed: true },
+  { format: "clash", label: "Clash / Mihomo · 完整配置", routed: true },
+  { format: "base64", label: "Shadowrocket / 通用 · 节点订阅", routed: false },
+  { format: "shadowrocket", label: "Shadowrocket · 分流配置", routed: true },
+  { format: "raw", label: "原始节点 URI", routed: false },
+];
 const running = computed(() =>
   Object.values<Row>(state.value.Nodes)
     .filter((n) => online(n))
@@ -364,6 +373,14 @@ async function change(del = false) {
 }
 function sub(u: Row) {
   return (doc.value.Origin || location.origin) + "/s/" + u.Token;
+}
+function subscriptionLink(u: Row, format: string, routed: boolean) {
+  const query = new URLSearchParams({ format });
+  if (routed) {
+    query.set("routing", subscriptionRouting.value);
+    if (subscriptionAds.value) query.set("ads", "1");
+  }
+  return sub(u) + "?" + query.toString();
 }
 function copy(value: string) {
   navigator.clipboard
@@ -716,6 +733,9 @@ const expires = computed({
             <button @click="edit('Instances', Number(j))">编辑</button>
           </div>
           <p>实例启用并分配有效用户后才会启动。</p>
+          <p v-if="page === 4">
+            此处设置服务器出口规则。客户端国内外分流请到「用户与订阅」复制完整配置链接。
+          </p>
         </section>
         <section v-if="page === 3 || page === 6">
           <h2>用户与流量</h2>
@@ -896,9 +916,11 @@ const expires = computed({
                     )[kind]
             }}<button class="ml-auto" @click="modal = ''"><X /></button
           ></DialogTitle>
-          <DialogDescription class="sr-only"
-            >提交前请核对配置，变更会立即应用。</DialogDescription
-          >
+          <DialogDescription class="sr-only">{{
+            modal === "sub"
+              ? "选择客户端后复制链接，在客户端导入后生效。"
+              : "提交前请核对配置，变更会立即应用。"
+          }}</DialogDescription>
           <form v-if="modal === 'edit'" @submit.prevent="run(() => change())">
             <label
               >名称<input
@@ -1069,6 +1091,14 @@ const expires = computed({
           >
           <template v-if="modal === 'sub'"
             ><p>此链接包含访问凭据。请使用 HTTPS 或本机访问。</p>
+            <label>客户端分流<select v-model="subscriptionRouting">
+              <option value="cn">国内与局域网直连，其余走代理</option>
+              <option value="global">全部走代理（局域网除外）</option>
+            </select></label>
+            <label class="check"><input type="checkbox" v-model="subscriptionAds" />拦截广告域名（可选）</label>
+            <p>sing-box 和 Clash/Mihomo 请导入完整配置。规则由客户端从 GitHub 下载；首次使用需要能连接规则源。</p>
+            <p>Shadowrocket：先在首页添加节点订阅，再到「配置」添加并启用分流配置，选择「配置」模式。仅导入节点不会启用分流。</p>
+            <p>以下二维码仅包含通用节点订阅。</p>
             <img
               class="mx-auto"
               width="200"
@@ -1076,12 +1106,13 @@ const expires = computed({
               alt="订阅二维码"
             />
             <div
-              v-for="format in ['base64', 'clash', 'sing-box', 'raw']"
+              v-for="entry in subscriptionFormats"
+              :key="entry.format"
               class="line"
             >
-              <b>{{ format }}</b><button
+              <b>{{ entry.label }}</b><button
                 class="ml-auto"
-                @click="copy(sub(draft) + '?format=' + format)"
+                @click="copy(subscriptionLink(draft, entry.format, entry.routed))"
               >
                 <Copy />复制链接
               </button>

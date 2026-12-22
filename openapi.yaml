@@ -107,7 +107,9 @@ paths:
       security: []
       parameters:
         - {name: token, in: path, required: true, schema: {type: string}}
-        - {name: format, in: query, schema: {type: string, enum: [base64, raw, clash, sing-box]}}
+        - {name: format, in: query, description: shadowrocket 返回独立分流配置，节点另用 base64 订阅；clash 完整配置面向 Mihomo, schema: {type: string, enum: [base64, raw, clash, sing-box, shadowrocket]}}
+        - {name: routing, in: query, description: cn 为国内与局域网直连、其余代理；global 为局域网直连、其余代理。仅支持 clash、sing-box、shadowrocket。省略时保留原订阅行为，shadowrocket 默认 cn, schema: {type: string, enum: [cn, global]}}
+        - {name: ads, in: query, description: 完整客户端配置中可选的广告域名拦截，默认关闭, schema: {type: string, enum: ['0', '1']}}
       responses:
         '200': {description: OK}
         default: {description: 请求失败，返回文本错误}

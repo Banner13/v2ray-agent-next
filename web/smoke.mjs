@@ -55,6 +55,45 @@ try {
     () => document.querySelector("img")?.naturalWidth > 0,
   );
   const before = (await api("config")).Spec.Users[0];
+  // Exercise the actual copy controls and fetch each generated subscription URL.
+  await page.evaluate(() => {
+    window.testCopiedLink = "";
+    navigator.clipboard.writeText = async (text) => { window.testCopiedLink = text; };
+  });
+  const copySubscription = async (label) => {
+    await page.getByText(label, { exact: true }).locator("..").getByRole("button", { name: "复制链接" }).click();
+    return new URL(await page.evaluate(() => window.testCopiedLink));
+  };
+  for (const [label, format] of [
+    ["sing-box 1.14+ · 完整配置", "sing-box"],
+    ["Clash / Mihomo · 完整配置", "clash"],
+    ["Shadowrocket · 分流配置", "shadowrocket"],
+  ]) {
+    const link = await copySubscription(label);
+    assert.equal(link.searchParams.get("format"), format);
+    assert.equal(link.searchParams.get("routing"), "cn");
+    assert.equal(link.searchParams.has("ads"), false);
+    const response = await page.request.get(link.href);
+    assert.equal(response.status(), 200);
+    assert.match(await response.text(), format === "shadowrocket" ? /ChinaMax/ : /geosite-cn/);
+  }
+  await page.getByLabel("客户端分流").selectOption("global");
+  await page.getByLabel("拦截广告域名（可选）").check();
+  const globalLink = await copySubscription("Clash / Mihomo · 完整配置");
+  assert.equal(globalLink.searchParams.get("routing"), "global");
+  assert.equal(globalLink.searchParams.get("ads"), "1");
+  const globalProfile = await (await page.request.get(globalLink.href)).text();
+  assert.match(globalProfile, /category-ads-all/);
+  assert.doesNotMatch(globalProfile, /geosite-cn/);
+  const nodesLink = await copySubscription("Shadowrocket / 通用 · 节点订阅");
+  assert.equal(nodesLink.searchParams.get("format"), "base64");
+  assert.equal(nodesLink.searchParams.has("routing"), false);
+  assert.equal(nodesLink.searchParams.has("ads"), false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
+  if (process.env.SUBSCRIPTION_SCREENSHOT)
+    await page.screenshot({ path: process.env.SUBSCRIPTION_SCREENSHOT });
+  await page.setViewportSize({ width: 1280, height: 800 });
   page.once("dialog", (d) => d.accept());
   await btn("重置全部访问凭据");
   await page.locator("[role=dialog]").waitFor({ state: "hidden" });
